@@ -1,0 +1,79 @@
+---
+- name: Read the current SSH connection
+  ansible.builtin.command: printenv SSH_CONNECTION
+  become: false
+  check_mode: false
+  changed_when: false
+  register: ufw_ssh_connection
+
+- name: Check that UFW is configured for the current SSH port
+  ansible.builtin.assert:
+    that:
+      - ufw_ssh_port is defined
+      - ufw_ssh_connection.stdout.split() | length == 4
+      - (ufw_ssh_connection.stdout.split() | last) == (ufw_ssh_port | string)
+    fail_msg: Set ufw_ssh_port to the server port of the current SSH connection before enabling UFW.
+
+- name: Check the configured Shadowsocks port
+  ansible.builtin.assert:
+    that:
+      - shadowsocks.port is defined
+      - shadowsocks.port | string is match('^[1-9][0-9]{0,4}$')
+      - shadowsocks.port | int <= 65535
+
+- name: Install UFW
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check whether UFW is installed for check mode
+  ansible.builtin.stat:
+    path: /etc/default/ufw
+  register: ufw_config
+  when: ansible_check_mode
+
+- name: Report when check mode cannot preview UFW rules
+  ansible.builtin.debug:
+    msg: UFW is not installed yet. Check mode cannot preview rule changes on this host.
+  when: ansible_check_mode and not ufw_config.stat.exists
+
+- name: Configure UFW
+  when: not ansible_check_mode or ufw_config.stat.exists
+  block:
+    - name: Enable IPv6 filtering
+      ansible.builtin.lineinfile:
+        path: /etc/default/ufw
+        regexp: '^\s*#?\s*IPV6\s*='
+        line: IPV6=yes
+
+    - name: Allow SSH, HTTP, Xray VLESS, and Shadowsocks
+      community.general.ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+        comment: "{{ item.service }}"
+      loop:
+        - { port: "{{ ufw_ssh_port }}", proto: tcp, service: SSH }
+        - { port: 80, proto: tcp, service: HTTP and ACME }
+        - { port: 443, proto: tcp, service: Xray VLESS }
+        - { port: "{{ shadowsocks.port }}", proto: tcp, service: Xray Shadowsocks }
+        - { port: "{{ shadowsocks.port }}", proto: udp, service: Xray Shadowsocks }
+
+    - name: Set default UFW policies
+      community.general.ufw:
+        default: "{{ item.policy }}"
+        direction: "{{ item.direction }}"
+      loop:
+        - { direction: incoming, policy: deny }
+        - { direction: outgoing, policy: allow }
+        - { direction: routed, policy: deny }
+
+    - name: Set UFW logging to low
+      community.general.ufw:
+        logging: low
+
+    - name: Enable UFW now and at boot
+      community.general.ufw:
+        state: enabled

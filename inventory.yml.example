@@ -4,3 +4,6 @@ all:
     vpn:
       hosts:
         your-server-name:
+          # set ufw_ssh_port separately if port forwarding changes the port the server sees
+          ansible_port: 22
+          ufw_ssh_port: "{{ ansible_port }}"
